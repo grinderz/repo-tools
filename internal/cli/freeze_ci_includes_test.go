@@ -37,7 +37,7 @@ include:
 - local: ci/local.yml
 - remote: https://example.com/x.yml
 
-# комментарий остаётся
+# comment
 build:
   stage: build
   script: [make]
@@ -193,7 +193,7 @@ func TestFreezeCIIncludes(t *testing.T) {
 	}
 
 	if !strings.Contains(string(body), "\n  ref: release-1.0\n") ||
-		!strings.Contains(string(body), "# комментарий остаётся") {
+		!strings.Contains(string(body), "\n# comment\n") {
 		t.Errorf("%s:\n%s", gitlabCIFile, body)
 	}
 
