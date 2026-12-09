@@ -25,7 +25,9 @@ func newDepsStatusCmd(rctx *run.Ctx, name string) *cobra.Command {
 			"head of that branch, with the number of commits between them. For every\n" +
 			"module@ref of the deps kind's pin variable: whether the ref is the\n" +
 			"branch this config would freeze it to, and how far the version in\n" +
-			"go.mod is behind that branch's head in the provider's own clone.\n" +
+			"go.mod is behind that branch's head in the provider's own clone. For\n" +
+			"every include: project of .gitlab-ci.yml that names a configured\n" +
+			"project: whether its ref is the branch this config would freeze it to.\n" +
 			"Everything is read at origin's view of the target branch, so it reports\n" +
 			"what is committed, not what a working tree happens to contain.\n\n" +
 			"Read-only; fetches first (the submodules and providers too) unless\n" +
@@ -102,8 +104,9 @@ type pinReport struct {
 // under deps status and the release status pins column.
 func pinReports(rctx *run.Ctx, p *config.Project, r gitx.Repo, ref string, fetched map[string]bool) []pinReport {
 	reports := submodulePinLines(rctx, p, r, ref)
+	reports = append(reports, modulePinLines(rctx, r, p, ref, fetched)...)
 
-	return append(reports, modulePinLines(rctx, r, p, ref, fetched)...)
+	return append(reports, includeLines(rctx, r, p, ref)...)
 }
 
 // submodulePinLines compares each configured submodule's recorded pin with

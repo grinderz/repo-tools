@@ -508,8 +508,9 @@ func firstNonEmptyString(values ...string) string {
 // a little longer for what the merge sets in motion to land.
 
 // mrDependents names the projects still to come in the run that depend on
-// p: those whose .gitmodules on the target branch carries p's url, or whose
-// deps_pins variable lists p's module.
+// p: those whose .gitmodules on the target branch carries p's url, whose
+// .gitlab-ci.yml includes p's templates, or whose deps_pins variable lists
+// p's module.
 func mrDependents(rctx *run.Ctx, p *config.Project) []string {
 	var dependents []string
 
@@ -530,8 +531,8 @@ func mrDependents(rctx *run.Ctx, p *config.Project) []string {
 	return dependents
 }
 
-// dependsOn says whether consumer's target branch pulls p in, as a submodule
-// or as a pinned module. A missing clone or an unreadable .gitmodules reads
+// dependsOn says whether consumer's target branch pulls p in, as a submodule,
+// as included CI templates or as a pinned module. A missing clone or an unreadable .gitmodules reads
 // as no dependency: the wait is a courtesy to the next project, not a gate.
 func dependsOn(rctx *run.Ctx, consumer, p *config.Project) bool {
 	r := repoOf(consumer)
@@ -550,6 +551,10 @@ func dependsOn(rctx *run.Ctx, consumer, p *config.Project) bool {
 		if url, err := r.SubmoduleURLAt(ref, path); err == nil && config.SameRemote(url, p.Git) {
 			return true
 		}
+	}
+
+	if includesProject(rctx, r, consumer, p, ref) {
+		return true
 	}
 
 	pin, ok := rctx.Cfg.DepsPinsFor(consumer)

@@ -26,8 +26,10 @@ func newFreezeDepsCmd(rctx *run.Ctx, name string) *cobra.Command {
 		Use:   name + " [project...]",
 		Short: "Pin submodules to release branches, update deps, commit and push",
 		Long: "On the release branch: rewrite submodule branches in .gitmodules,\n" +
-			"run git submodule update --remote, then run the dependency commands\n" +
-			"cmds.deps defines for the project's deps kind and push.",
+			"run git submodule update --remote, move the deps_pins refs, the\n" +
+			"Renovate presets and the .gitlab-ci.yml include refs of configured\n" +
+			"projects, then run the dependency commands cmds.deps defines for the\n" +
+			"project's deps kind and push.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projects, err := rctx.Select(args)
 			if err != nil {
@@ -127,19 +129,12 @@ func planFreezeDeps(
 	st.Plan = append(st.Plan, "checkout "+planRef(branch))
 	st.Plan = append(st.Plan, planSubmoduleFreeze(rctx, r, p, ref)...)
 
-	pins, err := planPins(rctx, r, p, ref)
+	refs, err := planRefFreeze(rctx, r, p, ref)
 	if err != nil {
 		return st, err
 	}
 
-	st.Plan = append(st.Plan, pins...)
-
-	presets, err := planPresets(rctx, r, p, ref)
-	if err != nil {
-		return st, err
-	}
-
-	st.Plan = append(st.Plan, presets...)
+	st.Plan = append(st.Plan, refs...)
 
 	if warn := unfrozenWarning(rctx, r, p, ref); warn != "" {
 		st.Warn = warn
@@ -160,6 +155,26 @@ func planFreezeDeps(
 	st.Exec = func() error { return freezeDeps(rctx, p, branch, noDeps, allowDirty, waitMerge) }
 
 	return st, nil
+}
+
+// planRefFreeze describes the internal dependencies that are refs in a file
+// rather than submodules: the deps_pins modules, the Renovate presets and
+// the CI template includes, in the order the freeze moves them.
+func planRefFreeze(rctx *run.Ctx, r gitx.Repo, p *config.Project, ref string) ([]string, error) {
+	var plan []string
+
+	for _, planner := range []func(*run.Ctx, gitx.Repo, *config.Project, string) ([]string, error){
+		planPins, planPresets, planCIIncludes,
+	} {
+		lines, err := planner(rctx, r, p, ref)
+		if err != nil {
+			return nil, err
+		}
+
+		plan = append(plan, lines...)
+	}
+
+	return plan, nil
 }
 
 // unfrozenWarning flags a project whose submodules the freeze would leave
@@ -406,6 +421,12 @@ func freezeDeps(rctx *run.Ctx, p *config.Project, branch string, noDeps, allowDi
 	// The shared Renovate preset is an internal dependency too: it follows
 	// the tooling's branch the way the submodule does.
 	if err := freezePresets(rctx, r, p); err != nil {
+		return withLeftovers(r, err)
+	}
+
+	// So are the CI templates the pipeline file includes from another
+	// project: the release branch's pipeline must not follow their dev branch.
+	if err := freezeCIIncludes(rctx, r, p); err != nil {
 		return withLeftovers(r, err)
 	}
 

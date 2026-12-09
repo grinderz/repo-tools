@@ -327,7 +327,8 @@ project when it lands; the operator merges in the browser, rt notices.
 `merge_request.wait` says when: `dependents` (the default) only when a project
 still to come in the run depends on this one — carries its url in
 `.gitmodules` on the target branch at a path outside `ignore_submodules`,
-or lists its module in the `deps_pins` variable — `always`, or `none`.
+includes its CI templates in `.gitlab-ci.yml`, or lists its module in the
+`deps_pins` variable — `always`, or `none`.
 A request closed without a merge fails the step, as does reaching
 `wait_minutes` (60 by default).
 `settle_seconds` adds a pause after the merge for what the merge sets in
@@ -1000,6 +1001,31 @@ project (`renovate: false`): whoever runs Renovate on the release branch
 reads it. `repo check` holds the file on the target branch to the same
 rule, so a release branch's preset the freeze has not pinned, or a dev
 branch's preset left pinned, is a finding.
+
+The CI templates are one as well. GitLab reads an `include: project:` entry
+of `.gitlab-ci.yml` from the `ref:` it names — the project's default branch
+without one — every time a pipeline starts, so a release branch with
+`ref: master` builds with whatever the templates' dev branch says that day.
+Add the templates repository to the config as a project of its own (it
+needs no deps kind, no changelog and no tags: `release_tags: false`, and
+`ci: none` when it runs no pipeline) and give it a `release_branch` in the
+release config; the freeze then moves every include of it to that branch,
+the rule the module pins follow (the plan says `.gitlab-ci.yml: include
+group/ci-templates (3 entries): master -> release-0.3`). The ref is replaced
+where it stands, quotes and comments kept; an entry without one gets a
+`ref:` line under its `project:` key, or `, ref: …` after the project in a
+`{flow: mapping}`. An entry is ours only when its project is one of the
+config's on the same host: a project outside the config, a ref written as
+a `$VARIABLE`, and `local:`, `remote:` and `template:` includes are left as
+written. A missing `ref:` counts as the dev branch, so a dev config leaves
+such entries alone. `repo check` holds `.gitlab-ci.yml` on the target
+branch to the same rule — except that a file on the project's dev branch
+reads the templates' dev branch, so a `release: false` project in a release
+config is not asked to follow the release — `deps status` and the pins column of `release
+status` list each included project and ref, and a project whose pipeline
+includes a library's templates counts as its dependent for the merge
+request wait. Only `.gitlab-ci.yml` itself is read: an include inside an
+included file is the included project's own to freeze.
 
 ### deps submodules
 

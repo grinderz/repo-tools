@@ -85,6 +85,7 @@ func checkProject(rctx *run.Ctx, p *config.Project) []string {
 	issues = append(issues, checkDeps(rctx, p)...)
 	issues = append(issues, checkToolchain(rctx, p)...)
 	issues = append(issues, checkRenovateConfig(rctx, r, p)...)
+	issues = append(issues, checkCIIncludes(rctx, r, p)...)
 	issues = append(issues, checkCI(p)...)
 	issues = append(issues, mrCheck(rctx, p)...)
 	issues = append(issues, checkChangelog(rctx, r, p)...)
