@@ -59,6 +59,7 @@ const (
 // as another uid without a cache or a netrc; the cache directory is ours.
 const (
 	renovateConfigPerm = 0o644
+	renovateLogPerm    = 0o600
 	renovateDirPerm    = 0o750
 )
 
@@ -221,7 +222,7 @@ func newRenovateCmd(rctx *run.Ctx, name string) *cobra.Command {
 			}
 
 			if opts.LogFile != "" {
-				if err := os.WriteFile(opts.LogFile, nil, renovateConfigPerm); err != nil {
+				if err := resetRenovateLog(opts.LogFile); err != nil {
 					return fmt.Errorf("log file: %w", err)
 				}
 			}
@@ -1236,6 +1237,7 @@ func runRenovate(rctx *run.Ctx, group *renovateGroup, opts renovateOpts) error {
 
 	configPath := filepath.Join(dir, "config.json")
 
+	//nolint:gosec // G306: a different container UID reads this file in a private temporary directory.
 	if err := os.WriteFile(configPath, global, renovateConfigPerm); err != nil {
 		return fmt.Errorf("renovate: %w", err)
 	}
@@ -1266,37 +1268,106 @@ func runRenovate(rctx *run.Ctx, group *renovateGroup, opts renovateOpts) error {
 
 	cmd.Env = append(os.Environ(), group.Env...)
 
-	runErr := streamLines(cmd, opts.LogFile, report.line)
+	var log io.WriteCloser
+
+	if opts.LogFile != "" {
+		// The command truncates the file once. Each platform host appends.
+		log, err = openRenovateLog(opts.LogFile)
+		if err != nil {
+			return fmt.Errorf("log file: %w", err)
+		}
+	}
+
+	return runRenovateCommand(cmd, report, log)
+}
+
+// Only truncate or append after checking the open file and tightening its
+// permissions. OpenFile's mode applies only when creating a new file.
+func openRenovateLog(path string) (*os.File, error) {
+	// Reject named pipes before opening (which can block) and symlinks before chmod.
+	info, err := os.Lstat(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("check log path: %w", err)
+	}
+
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, errRenovateLog
+	}
+
+	return openCheckedRenovateLog(path, info)
+}
+
+// Create a missing log exclusively. For an existing log, check the handle
+// against the file we inspected before changing permissions or contents.
+func openCheckedRenovateLog(path string, before os.FileInfo) (*os.File, error) {
+	flags := os.O_WRONLY | os.O_APPEND | renovateLogFlags
+	if before == nil {
+		flags |= os.O_CREATE | os.O_EXCL
+	}
+
+	f, err := os.OpenFile(path, flags, renovateLogPerm)
+	if err != nil {
+		return nil, fmt.Errorf("open log: %w", err)
+	}
+
+	info, err := f.Stat()
+	if err == nil && (!info.Mode().IsRegular() || before != nil && !os.SameFile(before, info)) {
+		err = errRenovateLog
+	}
+
+	if err == nil && !validRenovateLogLinks(info) {
+		err = fmt.Errorf("%w with a single link", errRenovateLog)
+	}
+
+	if err == nil {
+		err = f.Chmod(renovateLogPerm)
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("protect log: %w", errors.Join(err, f.Close()))
+	}
+
+	return f, nil
+}
+
+func resetRenovateLog(path string) error {
+	f, err := openRenovateLog(path)
+	if err != nil {
+		return err
+	}
+
+	return errors.Join(f.Truncate(0), f.Close())
+}
+
+// A failed log must not interrupt Renovate or hide its report. Keep draining
+// stdout after the first write error and report both failures independently.
+func runRenovateCommand(cmd *exec.Cmd, report *renovateReport, log io.WriteCloser) error {
+	var logErr error
+
+	runErr := streamLines(cmd, func(line string) {
+		if log != nil && logErr == nil {
+			_, logErr = io.WriteString(log, line)
+		}
+
+		report.line(strings.TrimRight(line, "\r\n"))
+	})
+
+	if log != nil {
+		logErr = errors.Join(logErr, log.Close())
+	}
+
+	if logErr != nil {
+		return errors.Join(report.finish(runErr), fmt.Errorf("log file: %w", logErr))
+	}
 
 	return report.finish(runErr)
 }
 
-// streamLines runs cmd and hands every line of its stdout to onLine as it
-// arrives, copying the raw lines to logFile when one is named. The exit
-// status comes back once the output is drained.
-func streamLines(cmd *exec.Cmd, logFile string, onLine func(string)) error {
+// streamLines hands raw stdout lines to onLine and waits for cmd after EOF.
+func streamLines(cmd *exec.Cmd, onLine func(string)) error {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("%s: %w", cmd.Path, err)
-	}
-
-	tee := io.Discard // an io.Writer; a file replaces it below
-
-	if logFile != "" {
-		// Appended: one run is a container per platform host, and the file
-		// holds them all; the command truncates it once before the first.
-		f, err := os.OpenFile(
-			logFile,
-			os.O_WRONLY|os.O_CREATE|os.O_APPEND,
-			renovateConfigPerm,
-		)
-		if err != nil {
-			return fmt.Errorf("log file: %w", err)
-		}
-
-		defer func() { _ = f.Close() }()
-
-		tee = f
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -1308,8 +1379,7 @@ func streamLines(cmd *exec.Cmd, logFile string, onLine func(string)) error {
 	for {
 		line, err := reader.ReadString('\n')
 		if line != "" {
-			_, _ = io.WriteString(tee, line)
-			onLine(strings.TrimRight(line, "\r\n"))
+			onLine(line)
 		}
 
 		if err != nil {
