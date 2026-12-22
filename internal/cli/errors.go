@@ -77,6 +77,7 @@ var (
 	errNoMRTemplate          = errors.New("merge request template not found")
 	errMRCheckoutChanged     = errors.New("checkout changed while waiting for the merge")
 	errMRNotMerged           = errors.New("merge request is still not merged")
+	errRenovateLog           = errors.New("expected a regular log file")
 	errNoRenovateToken       = errors.New("no renovate token for")
 	errRenovateFailed        = errors.New("renovate reported errors for")
 	errRenovateExit          = errors.New("renovate exited with")

@@ -5,9 +5,9 @@ MAKEFLAGS += --warn-undefined-variables
 SHELL := bash
 
 # pinned; `go run` fetches the exact version on demand
-GO_GOLANGCI_LINT_VERSION ?= 2.15.0
+GO_GOLANGCI_LINT_VERSION ?= 2.16.0
 GO_GOLANGCI_LINT_TIMEOUT ?= 10m
-PRE_COMMIT_VERSION ?= 4.7.0
+PRE_COMMIT_VERSION ?= 4.7
 
 GO_GOLANGCI_LINT_CMD ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v$(GO_GOLANGCI_LINT_VERSION)
 PRE_COMMIT ?= uvx pre-commit@$(PRE_COMMIT_VERSION)

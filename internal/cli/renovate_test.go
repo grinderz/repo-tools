@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,197 @@ import (
 	"github.com/grinderz/repo-tools/internal/config"
 	"github.com/grinderz/repo-tools/internal/run"
 )
+
+func existingRenovateLog(t *testing.T) (string, os.FileInfo) {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "raw.log")
+	if err := os.WriteFile(path, []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return path, info
+}
+
+func tryOpenRenovateLog(path string, before os.FileInfo) error {
+	f, err := openCheckedRenovateLog(path, before)
+	if f != nil {
+		_ = f.Close()
+	}
+
+	return err
+}
+
+func TestResetRenovateLog(t *testing.T) {
+	t.Parallel()
+
+	path, _ := existingRenovateLog(t)
+	if err := resetRenovateLog(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Stat(path); err != nil || info.Mode() != renovateLogPerm || info.Size() != 0 {
+		t.Fatalf("expected a private, empty log, got %v, %v", info, err)
+	}
+
+	if err := resetRenovateLog(t.TempDir()); !errors.Is(err, errRenovateLog) {
+		t.Fatalf("directory as log file returned %v", err)
+	}
+}
+
+func TestRenovateLogReplacedAfterCheck(t *testing.T) {
+	t.Parallel()
+
+	path, before := existingRenovateLog(t)
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reproduce a replacement between Lstat and OpenFile without racing
+	// another goroutine. Even a link to the same inode must fail on Unix.
+	if err := os.Symlink(path+".old", path); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := resetRenovateLog(path); !errors.Is(err, errRenovateLog) {
+		t.Fatalf("symlink accepted at reset: %v", err)
+	}
+
+	if renovateLogFlags != 0 && tryOpenRenovateLog(path, before) == nil {
+		t.Fatal("followed a symlink after checking the log")
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, []byte("replacement"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, checked := range []os.FileInfo{before, nil} {
+		if err := tryOpenRenovateLog(path, checked); err == nil {
+			t.Fatal("opened a different log after checking the path")
+		}
+	}
+}
+
+type failedRenovateLog struct {
+	writeErr, closeErr error
+	writes, closes     int
+}
+
+func (log *failedRenovateLog) Write(data []byte) (int, error) {
+	log.writes++
+	if log.writeErr != nil {
+		return 0, log.writeErr
+	}
+
+	return len(data), nil
+}
+
+func (log *failedRenovateLog) Close() error {
+	log.closes++
+
+	return log.closeErr
+}
+
+//nolint:paralleltest // captures os.Stdout, which is process-wide
+func TestRenovateLogErrors(t *testing.T) {
+	writeErr, closeErr := errors.New("write failed"), errors.New("close failed")
+
+	for _, tc := range []struct {
+		name, lastLine                string
+		writeErr, closeErr, reportErr error
+		writes                        int
+	}{
+		{"write", "done", writeErr, nil, nil, 1},
+		{"close", "done", nil, closeErr, nil, 2},
+		{"both", `{"level":50,"msg":"failed"}`, writeErr, closeErr, errRenovateFailed, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := &failedRenovateLog{writeErr: tc.writeErr, closeErr: tc.closeErr}
+			report := newRenovateReport("gitlab", nil)
+			cmd := exec.CommandContext(t.Context(), "printf", "start\n%s", tc.lastLine)
+
+			var err error
+
+			out := captureOutput(t, func() { err = runRenovateCommand(cmd, report, log) })
+
+			for _, want := range []error{tc.writeErr, tc.closeErr, tc.reportErr} {
+				if want != nil && !errors.Is(err, want) {
+					t.Errorf("missing %v in %v", want, err)
+				}
+			}
+
+			if errors.Is(err, errRenovateExit) || log.writes != tc.writes || log.closes != 1 {
+				t.Errorf("writes=%d closes=%d err=%v", log.writes, log.closes, err)
+			}
+
+			if !strings.Contains(out, "start") || !strings.Contains(out, "MRs created") {
+				t.Errorf("missing Renovate output or summary: %s", out)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // captures os.Stdout, which is process-wide
+func TestRenovateLogOnStartFailure(t *testing.T) {
+	log := &failedRenovateLog{}
+	report := newRenovateReport("gitlab", nil)
+	cmd := exec.CommandContext(t.Context(), filepath.Join(t.TempDir(), "missing"))
+
+	var err error
+
+	out := captureOutput(t, func() { err = runRenovateCommand(cmd, report, log) })
+
+	if !errors.Is(err, os.ErrNotExist) || !errors.Is(err, errRenovateExit) {
+		t.Errorf("missing start error: %v", err)
+	}
+
+	if log.writes != 0 || log.closes != 1 || !strings.Contains(out, "MRs created") {
+		t.Errorf("writes=%d closes=%d output=%q", log.writes, log.closes, out)
+	}
+}
+
+func TestRenovateLogPreservesRawOutputAcrossHosts(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	rctx := testCtx()
+	rctx.Cfg.Renovate.Docker = filepath.Join(dir, "docker")
+	script := "#!/bin/sh\nprintf '%s\\r\\nlast' \"$FAKE_HOST\"\n"
+
+	if err := os.WriteFile(rctx.Cfg.Renovate.Docker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := renovateOpts{LogFile: filepath.Join(dir, "raw.log")}
+	if err := resetRenovateLog(opts.LogFile); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, host := range []string{"a.example.org", "b.example.org"} {
+		group := &renovateGroup{Host: host, Env: []string{"FAKE_HOST=" + host}}
+		if err := runRenovate(rctx, group, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const want = "a.example.org\r\nlastb.example.org\r\nlast"
+	if contents, err := os.ReadFile(opts.LogFile); err != nil || string(contents) != want {
+		t.Errorf("raw log = %q, err = %v", contents, err)
+	}
+}
 
 func TestRenovateEndpoint(t *testing.T) {
 	t.Parallel()
@@ -1021,6 +1213,11 @@ func TestDepsRenovateRunsDockerAndReports(t *testing.T) {
 		t.Errorf("config given to the container:\n%s", config)
 	}
 
+	// Reopening an existing file must restore private permissions before appending.
+	if err := os.Chmod(logFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	// A non-zero exit fails the step.
 	t.Setenv("FAKE_DOCKER_EXIT", "1")
 
@@ -1032,6 +1229,10 @@ func TestDepsRenovateRunsDockerAndReports(t *testing.T) {
 
 	// The log file collects every host's run: the steps append, the
 	// command truncates once before them.
+	if info, err := os.Stat(logFile); err != nil || info.Mode() != renovateLogPerm {
+		t.Fatalf("reopened log is not private: %v, %v", info, err)
+	}
+
 	raw, _ := os.ReadFile(logFile)
 	if got := strings.Count(string(raw), "\n"); got != 6 || strings.Count(string(raw), `"PR created"`) != 2 {
 		t.Errorf("log file should hold both runs' lines, has %d:\n%s", got, raw)

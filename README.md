@@ -38,17 +38,45 @@ project list and remote URLs. The config is looked up in this order:
 `--config/-c`, `$REPO_TOOLS_CONFIG`, `./config.yaml`,
 `~/.config/repo-tools/config.yaml`.
 
-The real configs do not live in the checkout: they sit in a directory
-syncthing carries between the machines, which the dotfiles link as
-`~/.config/repo-tools`, with `config.yaml` there a symlink to the current
-release config (`config-<product version>.yaml`), so `rt` finds it from any
-directory on every machine. A new release cycle is a new `config-<product
-version>.yaml` next to the others and the symlink moved once,
-`ln -sfn config-2026.08.yaml ~/.config/repo-tools/config.yaml`; syncthing
-carries both to the other machine. A release config is selected for one command
-with `-c`, for one shell with the environment variable, or for the whole
-checkout by putting the export in `.envrc.local` (gitignored, read by the
-shipped `.envrc` through [direnv](https://direnv.net)).
+For multiple release cycles, keep one file per release outside the checkout.
+The examples below assume you've filled in
+`~/.config/repo-tools/config-2026.08.yaml`. Choose one of these four ways to
+select it and check the projects with `rt repo status` before making changes.
+
+**One command.** The `-c` flag overrides all other settings.
+
+```sh
+rt -c "$HOME/.config/repo-tools/config-2026.08.yaml" repo status
+```
+
+**Current shell.** Run `unset REPO_TOOLS_CONFIG` when you're done.
+
+```sh
+export REPO_TOOLS_CONFIG="$HOME/.config/repo-tools/config-2026.08.yaml"
+rt repo status
+```
+
+**This checkout.** Put the `export` line above in the gitignored
+`.envrc.local`. The supplied `.envrc` loads it through
+[direnv](https://direnv.net). Review both files, then run these commands
+from the checkout root.
+
+```sh
+direnv allow
+rt repo status
+```
+
+**User default.** Link `config.yaml` to the release file in the same directory.
+If `config.yaml` is a regular file, move it aside first because `-f` replaces
+it. This default applies only when there's no `-c` flag, environment override
+or `config.yaml` in the current directory.
+
+```sh
+ln -sfn config-2026.08.yaml "$HOME/.config/repo-tools/config.yaml"
+rt repo status
+```
+
+**Example configuration**
 
 ```yaml
 projects_dir: ~/src/projects
@@ -1285,6 +1313,16 @@ shown and counted. The platform is the project's `ci`; with `ci: none` — no pi
 watched, which says nothing about where its merge requests go — the host
 decides: `github.com` is GitHub, anything else GitLab.
 
+For `--log-file`, choose a regular file in a directory you control. rt
+rejects symlinks. On Unix it also checks that the opened file has exactly
+one hard link before setting mode `0600` or writing. Another process can
+still create links after that check.
+
+rt clears the log once before the first run. Each host appends its raw
+output. If writing or closing the log fails, rt still reports the current
+host's results and fails the step.
+Check those results before retrying, as Renovate may have opened requests.
+
 The merge requests are authored by the token's owner, so the token needs the
 `api` scope (`glab auth login --hostname <host>` gives one). The container sees none
 of the projects' `.envrc` files — one run spans several projects — so
@@ -1694,14 +1732,25 @@ make lint
 
 The cherry-pick tests build throwaway repositories with a real submodule and
 exercise the conflict resolution end to end. They run in parallel under the
-race detector; the few that swap `os.Stdout` or the colour switch stay serial
-and say so. `make lint` is `go vet`, golangci-lint 2.14.0 with
-`.golangci.yml` — every linter is on except a documented handful, and the
-gci/gofmt/gofumpt/goimports formatters are enforced (`make go.format` applies
-them, `make lint.fmt` only reports) — shellcheck over `scripts/`, the
-`.gitattributes` rule check (`scripts/gitattributes-check.sh`: every tracked
-file needs a rule) and the pre-commit hooks of `.pre-commit-config.yaml`,
-gitleaks among them (`make lint.pre-commit`, needs `uvx`). CI (`.github/
-workflows/ci.yml`) runs the same targets in two jobs, lint and test, with
-the coverage report as an artifact. Errors wrap a sentinel at the fixed part of their sentence, so the
+race detector. The few tests that swap `os.Stdout` or the colour switch run
+serially and say so.
+
+`make lint` runs `go vet`, golangci-lint, ShellCheck, the `.gitattributes`
+check and the pre-commit hooks, including Gitleaks. The Makefile sets the
+golangci-lint version in `GO_GOLANGCI_LINT_VERSION`. The linter enables all
+checks except those disabled in `.golangci.yml`. Each tracked file needs
+an explicit `.gitattributes` rule. To run just the hooks, install `uvx` and
+use `make lint.pre-commit`.
+
+- `make lint.fmt` shows formatting differences without writing files. It
+  uses the formatters enabled in `.golangci.yml` (gci, gofmt, gofumpt and
+  goimports).
+- `make go.format` rewrites files with golines, gofumpt, goimports and gci
+  at `@latest`. The default line length for golines is 120 (`GO_LINE_LENGTH`).
+
+CI runs golangci-lint, ShellCheck, the `.gitattributes` check and pre-commit
+in the lint job. The test job runs `make test.coverage` and uploads the
+coverage report.
+
+Errors wrap a sentinel at the fixed part of their sentence, so the
 text stays readable and `errors.Is` still works.
