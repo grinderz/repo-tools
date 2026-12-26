@@ -76,6 +76,18 @@ ln -sfn config-2026.08.yaml "$HOME/.config/repo-tools/config.yaml"
 rt repo status
 ```
 
+To share this default between trusted workstations that support symlinks,
+sync the entire `~/.config/repo-tools/` directory with Syncthing. Let the
+new profile reach both machines before switching the relative link on one
+of them. Once synced, run these checks on each machine. For the example
+above, `readlink` should print `config-2026.08.yaml`.
+
+```sh
+profile="$HOME/.config/repo-tools/config.yaml"
+readlink "$profile"
+test -f "$profile" && test -r "$profile"
+```
+
 **Example configuration**
 
 ```yaml

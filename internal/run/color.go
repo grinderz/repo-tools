@@ -1,9 +1,9 @@
 package run
 
 import (
-	"os"
-	"strings"
 	"sync/atomic"
+
+	"github.com/grinderz/go-libs/libterm"
 )
 
 // The output speaks one visual language, the one a package manager taught
@@ -15,16 +15,6 @@ import (
 //	dim — hints, side notes and defaults; plain indented text for details
 //
 // One meaning per shape, the same shape in every command.
-
-// ANSI codes used for the little colour this tool needs.
-const (
-	codeBold   = "1"
-	codeDim    = "2"
-	codeRed    = "31"
-	codeGreen  = "32"
-	codeYellow = "33"
-	codeCyan   = "36"
-)
 
 // colorEnabled is process-wide: it is decided once from the flags, the config
 // and the terminal, and every printer in the batch obeys the same answer.
@@ -39,23 +29,9 @@ func ColorEnabled() bool { return colorEnabled.Load() }
 
 // AutoColor is the default: colour when a terminal is attached and nobody
 // opted out through the usual environment variables.
-func AutoColor() bool {
-	if os.Getenv("NO_COLOR") != "" || strings.EqualFold(os.Getenv("TERM"), "dumb") {
-		return false
-	}
+func AutoColor() bool { return libterm.AutoColor() }
 
-	fi, err := os.Stdout.Stat()
-
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
-
-func paint(code, text string) string {
-	if !colorEnabled.Load() || text == "" {
-		return text
-	}
-
-	return "\x1b[" + code + "m" + text + "\x1b[0m"
-}
+func style() libterm.Style { return libterm.New(ColorEnabled()) }
 
 // Warn is the warning label: always yellow, always with the colon.
 func Warn() string { return Yellow("WARNING:") }
@@ -97,9 +73,9 @@ func isVersionChar(c byte) bool {
 	return c != '.' && c != '-' && c != '+' && c != '_' && c != '/'
 }
 
-func Bold(text string) string   { return paint(codeBold, text) }
-func Dim(text string) string    { return paint(codeDim, text) }
-func Red(text string) string    { return paint(codeRed, text) }
-func Green(text string) string  { return paint(codeGreen, text) }
-func Yellow(text string) string { return paint(codeYellow, text) }
-func Cyan(text string) string   { return paint(codeCyan, text) }
+func Bold(text string) string   { return style().Bold(text) }
+func Dim(text string) string    { return style().Dim(text) }
+func Red(text string) string    { return style().Red(text) }
+func Green(text string) string  { return style().Green(text) }
+func Yellow(text string) string { return style().Yellow(text) }
+func Cyan(text string) string   { return style().Cyan(text) }
