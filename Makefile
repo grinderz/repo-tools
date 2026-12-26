@@ -142,7 +142,7 @@ lint.fix: ## Run golangci-lint with --fix
 .PHONY: lint.shellcheck
 lint.shellcheck: ## Run shellcheck on the repo's shell scripts
 	find . -type d \( $(SHELLCHECK_EXCLUDE) \) -prune -o -type f -name '*.sh' \
-		-exec shellcheck --format=gcc -s bash {} +
+		-exec shellcheck --format=gcc {} +
 
 .PHONY: lint.pre-commit
 lint.pre-commit: ## Run the pre-commit hooks on every file
@@ -156,27 +156,38 @@ lint.gitattributes: ## Check every tracked file has a .gitattributes rule
 ##@ Test
 
 
+.PHONY: test.checks
+test.checks: ## Test the Git attribute and coverage checks
+	scripts/test-checks.sh "$(MAKE_COMMAND)"
+
 .PHONY: test
-test: ## Run tests
+test: test.checks ## Run tests
 	$(GO_TEST_CMD) -v -race $(GO_TEST_TAGS_FLAG) $(ARGS) $(GO_MOD_ID)/...
 
 # runs every test N times in one process and in a shuffled order: state that
 # leaks between runs only shows up on the second pass, and order dependence
 # only in a different order, both stay invisible to a plain make test
 .PHONY: test.repeat
-test.repeat: override ARGS := -count=$(GO_TEST_REPEAT_COUNT) -shuffle=$(GO_TEST_SHUFFLE) $(ARGS)
-test.repeat: test ## Run tests GO_TEST_REPEAT_COUNT times in one process, shuffled
+# Each suite has its own recipe so a combined invocation runs both.
+test.repeat: test.checks ## Run tests GO_TEST_REPEAT_COUNT times in one process, shuffled
+	$(GO_TEST_CMD) -v -race -count=$(GO_TEST_REPEAT_COUNT) -shuffle=$(GO_TEST_SHUFFLE) $(GO_TEST_TAGS_FLAG) $(ARGS) $(GO_MOD_ID)/...
 
-# override: a command line GO_TEST_TAGS= or ARGS= extends these instead of
-# replacing them, otherwise the coverage tag or the coverprofile flag is lost
 .PHONY: test.coverage
+# Keep the coverage tag when callers supply GO_TEST_TAGS on the command line.
 test.coverage: override GO_TEST_TAGS := coverage $(GO_TEST_TAGS)
-test.coverage: override ARGS := -coverpkg=$(GO_MOD_ID)/... -covermode=atomic -coverprofile=$(ARTIFACTS_DIR)/coverage.out.tmp $(ARGS)
-test.coverage: $(ARTIFACTS_DIR) test ## Run tests with coverage report, fails under GO_TEST_COVERAGE_THRESHOLD
+test.coverage: test.checks | $(ARTIFACTS_DIR) ## Run tests with coverage and check GO_TEST_COVERAGE_THRESHOLD
+	# ARGS can redirect -coverprofile. Never check a previous run.
+	rm -f -- "$(ARTIFACTS_DIR)/coverage.out.tmp"
+	$(GO_TEST_CMD) -v -race $(GO_TEST_TAGS_FLAG) -coverpkg=$(GO_MOD_ID)/... \
+		-covermode=atomic -coverprofile=$(ARTIFACTS_DIR)/coverage.out.tmp $(ARGS) $(GO_MOD_ID)/...
+	if [[ ! -s "$(ARTIFACTS_DIR)/coverage.out.tmp" ]]; then
+		echo "Missing coverage profile $(ARTIFACTS_DIR)/coverage.out.tmp (check ARGS)" >&2
+		exit 1
+	fi
 	grep -vE "$(GO_TEST_COVERAGE_EXCLUDE)" $(ARTIFACTS_DIR)/coverage.out.tmp >| $(ARTIFACTS_DIR)/coverage.out
 	go tool cover -html=$(ARTIFACTS_DIR)/coverage.out -o $(ARTIFACTS_DIR)/coverage.html
 	go tool cover -func=$(ARTIFACTS_DIR)/coverage.out
-	./scripts/check-coverage.sh $(ARTIFACTS_DIR)/coverage.out $(GO_TEST_COVERAGE_THRESHOLD)
+	./scripts/check-coverage.sh $(ARTIFACTS_DIR)/coverage.out "$(GO_TEST_COVERAGE_THRESHOLD)"
 
 # $(1): make target to run inside the container. ARGS and GO_TEST_TAGS go in
 # as env vars, not command line overrides: an override would replace the
@@ -188,6 +199,9 @@ test.coverage: $(ARTIFACTS_DIR) test ## Run tests with coverage report, fails un
 define go-docker-run
 	docker run -t --rm --init \
 		-e GOPROXY -e GONOSUMDB -e GOPRIVATE \
+		-e ARGS -e GO_TEST_TAGS \
+		-e GO_TEST_REPEAT_COUNT -e GO_TEST_SHUFFLE \
+		-e GO_TEST_COVERAGE_THRESHOLD -e GO_TEST_COVERAGE_EXCLUDE \
 		-v "$$(pwd)":/app \
 		-v $(GO_DOCKER_MOD_CACHE_VOLUME):/go/pkg/mod \
 		-v $(GO_DOCKER_BUILD_CACHE_VOLUME):/root/.cache/go-build \
@@ -196,7 +210,7 @@ define go-docker-run
 		sh -c '$(GO_DOCKER_SETUP_CMD) || exit; \
 			trap "chown -R $(shell id -u):$(shell id -g) $(ARTIFACTS_DIR) 2>/dev/null || :" EXIT; \
 			trap "kill -s INT -- -1" INT; trap "kill -s TERM -- -1" TERM; \
-			ARGS="$(ARGS)" GO_TEST_TAGS="$(GO_TEST_TAGS)" make $(1) & wait $$!; st=$$?; wait; exit $$st'
+			make $(1) & wait $$!; st=$$?; wait; exit $$st'
 endef
 
 .PHONY: test.docker
