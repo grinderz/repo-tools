@@ -37,6 +37,7 @@ var (
 	errUnpushed        = errors.New("local commit(s) that are not on origin")
 	errLocalAhead      = errors.New("already exists and has commits that are not on")
 	errDiverged        = errors.New("has diverged from origin")
+	errNoRestorePin    = errors.New("missing recorded pin")
 	errDirty           = errors.New("working tree is dirty")
 	errDirtyUnattended = errors.New("--allow-dirty needs the diff review and someone to answer it: " +
 		"drop --no-diff/--yes, or clean the tree with repo clean")

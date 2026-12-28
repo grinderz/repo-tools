@@ -307,7 +307,7 @@ func (r Repo) FilesAt(ref string) ([]string, error) {
 
 // SubmoduleNameByPath resolves the .gitmodules section name for a path.
 func (r Repo) SubmoduleNameByPath(path string) (string, error) {
-	return r.submoduleNameByPathAt("", path)
+	return r.SubmoduleNameByPathAt("", path)
 }
 
 // SubmoduleBranch returns the branch a submodule tracks, empty when unset.
@@ -318,7 +318,7 @@ func (r Repo) SubmoduleBranch(path string) (string, error) {
 // SubmoduleBranchAt returns the branch a submodule tracks according to
 // .gitmodules as it exists on ref. An empty ref reads the working tree.
 func (r Repo) SubmoduleBranchAt(ref, path string) (string, error) {
-	name, err := r.submoduleNameByPathAt(ref, path)
+	name, err := r.SubmoduleNameByPathAt(ref, path)
 	if err != nil {
 		return "", err
 	}
@@ -336,7 +336,7 @@ func (r Repo) SubmoduleURL(path string) (string, error) { return r.SubmoduleURLA
 // SubmoduleURLAt returns a submodule's url according to .gitmodules as it
 // exists on ref. An empty ref reads the working tree.
 func (r Repo) SubmoduleURLAt(ref, path string) (string, error) {
-	name, err := r.submoduleNameByPathAt(ref, path)
+	name, err := r.SubmoduleNameByPathAt(ref, path)
 	if err != nil {
 		return "", err
 	}
@@ -354,7 +354,8 @@ func (r Repo) SubmoduleURLAt(ref, path string) (string, error) {
 	return url, nil
 }
 
-func (r Repo) submoduleNameByPathAt(ref, path string) (string, error) {
+// SubmoduleNameByPathAt resolves a path against the .gitmodules at ref.
+func (r Repo) SubmoduleNameByPathAt(ref, path string) (string, error) {
 	byName, err := r.gitmodulesAt(ref, "path")
 	if err != nil {
 		return "", err

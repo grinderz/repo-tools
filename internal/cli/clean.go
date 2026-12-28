@@ -26,8 +26,9 @@ func newCleanCmd(rctx *run.Ctx, name string) *cobra.Command {
 			"pin the branch records. This is what clears the leftovers of a run that\n" +
 			"stopped half way, which every committing command refuses to start on.\n\n" +
 			"Tracked files only, unless --untracked also removes what git does not\n" +
-			"know about. Uncommitted work is not recoverable afterwards, so the\n" +
-			"changes are shown and confirmed first.",
+			"know about. This can also remove verified, clean former submodule\n" +
+			"checkouts. Other nested repositories are kept. Uncommitted work\n" +
+			"is not recoverable. Review the plan before confirming.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projects, err := rctx.Select(args)
 			if err != nil {
@@ -62,20 +63,49 @@ func planClean(rctx *run.Ctx, p *config.Project, untracked bool) run.Step {
 		return st
 	}
 
-	changed, err := dirtyFiles(r, untracked)
+	targets, err := scanClean(r, untracked)
 	if err != nil {
 		st.Skip, st.Warn = true, err.Error()
 
 		return st
 	}
 
-	if len(changed) == 0 {
-		st.Skip, st.Warn = true, "working tree is already clean"
+	var warnings []string
+
+	for _, path := range targets.dropped {
+		warnings = append(warnings, fmt.Sprintf("restoring pins will leave submodule %q on disk", path))
+	}
+
+	for _, item := range targets.nested {
+		switch {
+		case item.active:
+			st.Plan = append(st.Plan, fmt.Sprintf("restore active submodule %q", item.rel))
+		case item.keep != "":
+			warnings = append(warnings, fmt.Sprintf("keeping nested repository %q (%s)", item.rel, item.keep))
+		default:
+			st.Plan = append(st.Plan, fmt.Sprintf("remove clean former submodule checkout %q", item.rel))
+		}
+	}
+
+	st.Warn = strings.Join(warnings, "\n      ")
+
+	if len(targets.changed) == 0 {
+		st.Skip = true
+
+		if st.Warn == "" {
+			st.Warn = "working tree is already clean"
+			if clean, err := r.IsClean(); err != nil {
+				st.Warn = err.Error()
+			} else if !clean {
+				st.Warn = "keeping untracked files (review with --untracked --dry-run)"
+			}
+		}
 
 		return st
 	}
 
-	st.Plan = append(st.Plan, fmt.Sprintf("discard %d change(s): %s", len(changed), summarizeFiles(changed)))
+	st.Plan = append(st.Plan, fmt.Sprintf("discard %d change(s): %s",
+		len(targets.changed), summarizeFiles(targets.changed)))
 	st.Plan = append(st.Plan, "restore submodules to the recorded pins")
 
 	if untracked {
@@ -86,7 +116,7 @@ func planClean(rctx *run.Ctx, p *config.Project, untracked bool) run.Step {
 		st.Plan = append(st.Plan, "(changes shown first)")
 	}
 
-	st.Exec = func() error { return cleanProject(rctx, p, untracked) }
+	st.Exec = func() error { return cleanProject(rctx, p, targets) }
 
 	return st
 }
@@ -139,7 +169,7 @@ func statusArgs(untracked bool) []string {
 
 // dirtySubmodules names the submodules with changes of their own, for the
 // review to show each one's diff under its path.
-func dirtySubmodules(r gitx.Repo, untracked bool) []string {
+func dirtySubmodules(r gitx.Repo) []string {
 	paths, err := r.SubmodulePaths()
 	if err != nil {
 		return nil
@@ -153,7 +183,7 @@ func dirtySubmodules(r gitx.Repo, untracked bool) []string {
 			continue
 		}
 
-		if inner, err := sub.Lines(statusArgs(untracked)...); err == nil && len(inner) > 0 {
+		if inner, err := sub.Lines(statusArgs(false)...); err == nil && len(inner) > 0 {
 			dirty = append(dirty, path)
 		}
 	}
@@ -176,18 +206,33 @@ func summarizeFiles(changed []string) string {
 		len(names)-dirtyPreviewLines)
 }
 
-func cleanProject(rctx *run.Ctx, p *config.Project, untracked bool) error {
+func cleanProject(rctx *run.Ctx, p *config.Project, targets cleanTargets) error {
 	r := repoOf(p)
 
-	ok, err := reviewDiscard(rctx, r, p.Name, untracked)
+	ok, err := reviewDiscard(rctx, r, p.Name, targets.changed)
 	if err != nil {
 		return err
+	}
+
+	if ok && len(targets.remove) > 0 && rctx.Interactive() {
+		for _, item := range targets.remove {
+			fmt.Printf("    %s: remove former submodule checkout %q\n", p.Name, item.rel)
+		}
+
+		ok, err = run.Confirm("Remove these former submodule checkouts?")
+		if err != nil {
+			return err
+		}
 	}
 
 	if !ok {
 		fmt.Printf("    %s, %s was left as it is\n", run.Yellow("declined"), r.Dir)
 
 		return errDeclined
+	}
+
+	if err := targets.recheck(r); err != nil {
+		return err
 	}
 
 	if _, err := r.Git("reset", "--hard"); err != nil {
@@ -201,7 +246,7 @@ func cleanProject(rctx *run.Ctx, p *config.Project, untracked bool) error {
 		return err
 	}
 
-	if untracked {
+	if targets.untracked {
 		if _, err := r.Git("clean", "-fd"); err != nil {
 			return err
 		}
@@ -209,6 +254,57 @@ func cleanProject(rctx *run.Ctx, p *config.Project, untracked bool) error {
 		if _, err := r.Git("submodule", "foreach", "--recursive", "git", "clean", "-fd"); err != nil {
 			return err
 		}
+
+		if err := targets.removeFormer(r); err != nil {
+			return err
+		}
+	}
+
+	return reportClean(r, targets)
+}
+
+func reportClean(r gitx.Repo, targets cleanTargets) error {
+	left, err := scanClean(r, targets.untracked)
+	if err != nil {
+		return err
+	}
+
+	if len(left.remove) > 0 {
+		paths := make([]string, 0, len(left.remove))
+		for _, item := range left.remove {
+			paths = append(paths, item.rel)
+		}
+
+		return fmt.Errorf("%w: newly untracked submodule(s) %q, run repo clean --untracked again to review",
+			errDirty, paths)
+	}
+
+	if len(left.changed) > 0 {
+		return fmt.Errorf("%w after clean: %s", errDirty, summarizeFiles(left.changed))
+	}
+
+	for _, item := range left.nested {
+		if item.active {
+			return fmt.Errorf("%w: submodule %q was not restored", errDirty, item.rel)
+		}
+
+		fmt.Printf("    %s keeping nested repository %q (%s)\n", run.Warn(), item.rel, item.keep)
+	}
+
+	if len(left.nested) > 0 {
+		return nil
+	}
+
+	if clean, err := r.IsClean(); err != nil {
+		return err
+	} else if !clean {
+		if targets.untracked {
+			return fmt.Errorf("%w after clean", errDirty)
+		}
+
+		fmt.Printf("    %s working tree still dirty, check untracked files\n", run.Warn())
+
+		return nil
 	}
 
 	fmt.Println("    " + run.Green("clean"))
@@ -219,14 +315,9 @@ func cleanProject(rctx *run.Ctx, p *config.Project, untracked bool) error {
 // reviewDiscard shows what is about to be thrown away. Nothing here can be
 // recovered afterwards, which is why this asks even though the plan already
 // counted the files.
-func reviewDiscard(rctx *run.Ctx, r gitx.Repo, label string, untracked bool) (bool, error) {
+func reviewDiscard(rctx *run.Ctx, r gitx.Repo, label string, changed []string) (bool, error) {
 	if !rctx.ShowDiff() {
 		return true, nil
-	}
-
-	changed, err := dirtyFiles(r, untracked)
-	if err != nil {
-		return false, err
 	}
 
 	fmt.Printf("\n%s is about to discard:\n%s\n", run.Bold(label), strings.Join(changed, "\n"))
@@ -240,7 +331,7 @@ func reviewDiscard(rctx *run.Ctx, r gitx.Repo, label string, untracked bool) (bo
 
 	// A submodule's own edits are invisible in the parent's diff, which only
 	// says the submodule changed; each one gets its diff under its path.
-	for _, path := range dirtySubmodules(r, untracked) {
+	for _, path := range dirtySubmodules(r) {
 		sub := gitx.Repo{Dir: filepath.Join(r.Dir, path)}
 
 		inner, err := sub.Git("diff", "HEAD", colorArg())

@@ -789,7 +789,8 @@ rt repo sync                    # clone missing, fetch, fast-forward dev
 rt repo sync --no-pull          # fetch only, leave the dev branch where it is
 rt repo sync --checkout         # and put every clean working copy on the dev branch
 rt repo clean api               # throw away uncommitted changes in one project
-rt repo clean --untracked       # and delete files git does not track
+rt repo clean --untracked --dry-run  # preview untracked files and former submodules
+rt repo clean --untracked       # also remove untracked files and verified former checkouts
 rt repo prune                   # delete local branches that are safe to lose
 rt repo exec -- git gc          # one shell command in every project
 ```
@@ -859,6 +860,34 @@ files only, unless `--untracked` also deletes what git does not know about;
 untracked files count as dirty too, so a run blocked by them needs that flag.
 What would go is listed in the plan, shown as a diff and confirmed before
 anything is thrown away, since none of it can be recovered afterwards.
+
+A branch switch can leave a former submodule on disk as an untracked
+repository, even several submodules deep. The default plan warns and leaves
+it in place. With `--untracked`, the plan names each eligible checkout and
+interactive runs ask separately before removing it, even with `--no-diff`.
+The usual `--yes` and `confirm: never` settings skip that question.
+
+The checkout must use the parent’s Git module storage and match a recorded
+gitlink and submodule name in its history. Local edits, untracked or ignored
+files, hidden index changes and further nested submodules block removal.
+Independent clones stay in place. A protected checkout produces a warning
+and can leave the project dirty. Other projects in the batch still run.
+
+The command checks the plan again before resetting and rechecks each
+removal after restoring the pins. A clean checkout needed by the restored
+pin can become active again, including its clean nested submodules. If a
+reset would overwrite a protected repository, an ignored file or an
+untracked file outside the discard list, the project is skipped. This
+includes a tracked file replacing an entire directory. A conflict over
+a submodule pin still triggers a review of that checkout. If a missing
+pin prevents checking local files, including ignored ones, fetch in
+the indicated submodule and review again.
+
+A checkout dropped by the restored pin stays on disk with its local edits.
+If it becomes eligible for removal only during the reset, `--untracked`
+stops and lists the newly untracked paths. Run
+`rt repo clean --untracked --dry-run` to review them before repeating the
+clean.
 
 ### Versions
 
