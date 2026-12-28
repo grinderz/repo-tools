@@ -73,7 +73,7 @@ func TestCleanProjectRestoresTheTree(t *testing.T) {
 	}
 
 	out := captureOutput(t, func() {
-		if err := cleanProject(testCtx(), p, false); err != nil {
+		if err := planClean(testCtx(), p, false).Exec(); err != nil {
 			t.Errorf("clean failed: %v", err)
 		}
 	})
@@ -97,7 +97,7 @@ func TestCleanProjectRestoresTheTree(t *testing.T) {
 		t.Errorf("an untracked file must not be deleted: %v", err)
 	}
 
-	if err := cleanProject(testCtx(), p, true); err != nil {
+	if err := planClean(testCtx(), p, true).Exec(); err != nil {
 		t.Fatalf("clean --untracked failed: %v", err)
 	}
 
@@ -182,7 +182,7 @@ func TestCleanProjectDiscardsEditsInsideSubmodules(t *testing.T) {
 	}
 
 	out := captureOutput(t, func() {
-		if err := cleanProject(testCtx(), p, true); err != nil {
+		if err := planClean(testCtx(), p, true).Exec(); err != nil {
 			t.Errorf("clean failed: %v", err)
 		}
 	})
